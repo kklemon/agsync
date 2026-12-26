@@ -90,7 +90,70 @@ CREATE INDEX IF NOT EXISTS idx_revisions_session_created ON revisions(session_re
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate sqlite schema: %w", err)
 	}
+	if err := s.migrateLegacySchema(); err != nil {
+		return fmt.Errorf("migrate legacy schema: %w", err)
+	}
 	return nil
+}
+
+// migrateLegacySchema upgrades databases created by the earlier multi-user schema
+// (where sessions.owner_user_id was NOT NULL) in place without data loss.
+func (s *Store) migrateLegacySchema() error {
+	rows, err := s.db.Query(`PRAGMA table_info(sessions)`)
+	if err != nil {
+		return err
+	}
+	hasOwnerCol := false
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err == nil && name == "owner_user_id" {
+			hasOwnerCol = true
+		}
+	}
+	rows.Close()
+	if !hasOwnerCol {
+		return nil
+	}
+
+	if _, err := s.db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+		return err
+	}
+	defer func() { _, _ = s.db.Exec(`PRAGMA foreign_keys = ON`) }()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	const rebuild = `
+CREATE TABLE sessions_v2 (
+	ref TEXT PRIMARY KEY,
+	repo_fingerprint TEXT NOT NULL,
+	agent TEXT NOT NULL,
+	native_session_id TEXT NOT NULL,
+	title TEXT NOT NULL DEFAULT '',
+	encrypted INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+INSERT INTO sessions_v2 (ref, repo_fingerprint, agent, native_session_id, title, encrypted, created_at, updated_at)
+	SELECT ref, repo_fingerprint, agent, native_session_id, title, encrypted, created_at, updated_at FROM sessions;
+DROP TABLE IF EXISTS session_grants;
+DROP TABLE IF EXISTS api_keys;
+DROP TABLE sessions;
+DROP TABLE IF EXISTS users;
+ALTER TABLE sessions_v2 RENAME TO sessions;
+CREATE INDEX IF NOT EXISTS idx_sessions_repo ON sessions(repo_fingerprint);
+`
+	if _, err := tx.Exec(rebuild); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // RegisterRevision creates or updates a session record and inserts the requested revision.

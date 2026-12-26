@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -94,6 +95,11 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, api.ErrorResponse{Error: msg})
 }
 
+func writeInternalError(w http.ResponseWriter, r *http.Request, msg string, err error) {
+	log.Printf("ERROR %s %s: %s: %v", r.Method, r.URL.Path, msg, err)
+	writeError(w, http.StatusInternalServerError, msg)
+}
+
 func decodeJSON(r *http.Request, dst any) error {
 	dec := json.NewDecoder(io.LimitReader(r.Body, 2*1024*1024))
 	return dec.Decode(dst)
@@ -130,7 +136,7 @@ func (s *Server) handleRegisterRevision(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "failed to register revision")
+		writeInternalError(w, r, "failed to register revision", err)
 		return
 	}
 
@@ -151,7 +157,7 @@ func (s *Server) handleUploadBlob(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "session revision not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "failed to look up revision")
+		writeInternalError(w, r, "failed to look up revision", err)
 		return
 	}
 
@@ -163,7 +169,7 @@ func (s *Server) handleUploadBlob(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrHashMismatch):
 			writeError(w, http.StatusBadRequest, err.Error())
 		default:
-			writeError(w, http.StatusInternalServerError, "failed to store blob")
+			writeInternalError(w, r, "failed to store blob", err)
 		}
 		return
 	}
@@ -173,7 +179,7 @@ func (s *Server) handleUploadBlob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.store.MarkBlobUploaded(ref, rev); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to finalize revision")
+		writeInternalError(w, r, "failed to finalize revision", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -196,7 +202,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 	}
 	sessions, err := s.store.ResolveSessions(req.Refs)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to resolve sessions")
+		writeInternalError(w, r, "failed to resolve sessions", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, api.ResolveResponse{Sessions: sessions})
@@ -208,7 +214,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 
 	sessions, err := s.store.ListSessions(repo, agent)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list sessions")
+		writeInternalError(w, r, "failed to list sessions", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, api.ListSessionsResponse{Sessions: sessions})
@@ -224,7 +230,7 @@ func (s *Server) handleDownloadBlob(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "session revision not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "failed to load revision")
+		writeInternalError(w, r, "failed to load revision", err)
 		return
 	}
 
@@ -234,7 +240,7 @@ func (s *Server) handleDownloadBlob(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "blob missing")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "failed to open blob")
+		writeInternalError(w, r, "failed to open blob", err)
 		return
 	}
 	defer f.Close()

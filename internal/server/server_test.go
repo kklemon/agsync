@@ -175,3 +175,77 @@ func TestAuthPushResolveAndDownload(t *testing.T) {
 	}
 	resp.Body.Close()
 }
+
+func TestMigrateLegacyMultiUserSchema(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+
+	// Seed an old multi-user schema database with NOT NULL owner_user_id.
+	legacyStore, err := OpenStore(dbPath)
+	if err != nil {
+		t.Fatalf("seed open: %v", err)
+	}
+	_, err = legacyStore.db.Exec(`
+		DROP TABLE revisions;
+		DROP TABLE sessions;
+		CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+		CREATE TABLE api_keys (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), prefix TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+		CREATE TABLE sessions (
+			ref TEXT PRIMARY KEY,
+			owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			repo_fingerprint TEXT NOT NULL,
+			agent TEXT NOT NULL,
+			native_session_id TEXT NOT NULL,
+			title TEXT NOT NULL DEFAULT '',
+			visibility TEXT NOT NULL DEFAULT 'private',
+			encrypted INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);
+		CREATE TABLE revisions (
+			id TEXT PRIMARY KEY,
+			session_ref TEXT NOT NULL REFERENCES sessions(ref) ON DELETE CASCADE,
+			parent_rev_id TEXT NOT NULL DEFAULT '',
+			commit_sha TEXT NOT NULL DEFAULT '',
+			content_sha256 TEXT NOT NULL,
+			size_bytes INTEGER NOT NULL,
+			blob_uploaded INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL
+		);
+		CREATE TABLE session_grants (session_ref TEXT NOT NULL, user_id TEXT NOT NULL, granted_at TEXT NOT NULL, PRIMARY KEY (session_ref, user_id));
+		INSERT INTO users VALUES ('u1', 'alice', '2026-12-26T00:00:00Z');
+		INSERT INTO sessions VALUES ('ags_old', 'u1', 'fp1', 'claude', 'nat1', 'Old Session', 'private', 0, '2026-12-26T00:00:00Z', '2026-12-26T00:00:00Z');
+		INSERT INTO revisions VALUES ('rev_old', 'ags_old', '', '', '` + hex.EncodeToString(make([]byte, 32)) + `', 10, 1, '2026-12-26T00:00:00Z');
+	`)
+	legacyStore.Close()
+	if err != nil {
+		t.Fatalf("seed legacy schema: %v", err)
+	}
+
+	// Re-open with OpenStore -> must auto-migrate without losing ags_old and allow new inserts.
+	migrated, err := OpenStore(dbPath)
+	if err != nil {
+		t.Fatalf("OpenStore on legacy DB: %v", err)
+	}
+	defer migrated.Close()
+
+	sum := sha256.Sum256([]byte("new-payload"))
+	err = migrated.RegisterRevision("ags_new", "rev_new", api.PushRevisionRequest{
+		RepoFingerprint: "fp2",
+		Agent:           "antigravity",
+		NativeSessionID: "nat2",
+		Title:           "New Session",
+		ContentSHA256:   hex.EncodeToString(sum[:]),
+		SizeBytes:       11,
+	}, true)
+	if err != nil {
+		t.Fatalf("RegisterRevision after legacy migration failed: %v", err)
+	}
+
+	list, err := migrated.ListSessions("", "")
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected 2 sessions (preserved old + new), got %d", len(list))
+	}
+}
