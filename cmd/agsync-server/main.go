@@ -17,7 +17,7 @@ import (
 	"github.com/agsync/agsync/internal/server"
 )
 
-var version = "0.1.0-dev"
+var version = "0.2.0-dev"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {

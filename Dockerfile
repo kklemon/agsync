@@ -12,7 +12,7 @@ COPY internal/ ./internal/
 
 ARG TARGETOS=linux
 ARG TARGETARCH
-ARG VERSION=0.1.0
+ARG VERSION=0.2.0
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -trimpath \
     -ldflags="-s -w -X main.version=${VERSION}" \
