@@ -26,11 +26,21 @@ docker compose exec agsync-server agsync-server key create alice --label laptop
 
 ### 2. Install & configure the client
 
-Download a pre-built binary from [GitHub Releases](https://github.com/kklemon/agsync/releases) or install from source:
+Download the latest release from [GitHub Releases](https://github.com/kklemon/agsync/releases):
 
 ```bash
-make install   # installs agsync and agsync-server into $(go env GOPATH)/bin
+# macOS / Linux (set OS=darwin|linux and ARCH=arm64|amd64)
+VERSION=v0.1.0 OS=darwin ARCH=arm64
+tmp=$(mktemp -d)
+curl -fL "https://github.com/kklemon/agsync/releases/download/${VERSION}/agsync_${VERSION}_${OS}_${ARCH}.tar.gz" | tar -xz -C "$tmp"
+sudo mv "$tmp/agsync" /usr/local/bin/agsync && rm -rf "$tmp"
+```
 
+On Windows, download `agsync_<version>_windows_<arch>.zip` from [Releases](https://github.com/kklemon/agsync/releases) and add `agsync.exe` to your `PATH` (or install from source with `make install`).
+
+Then authenticate with your server:
+
+```bash
 agsync login --server http://localhost:8080 --key ags_live_...
 # Optional: add --encryption-key "<passphrase>" for zero-knowledge client-side E2EE
 ```
