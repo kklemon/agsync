@@ -10,7 +10,7 @@ Requirements:
 - Docker (optional, for testing server container builds)
 
 ```bash
-git clone https://github.com/agsync/agsync.git
+git clone https://github.com/kklemon/agsync.git
 cd agsync
 make test
 make build
