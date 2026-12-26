@@ -1,0 +1,30 @@
+# Binaries
+/bin/
+/dist/
+/agsync
+/agsync-server
+*.exe
+*.test
+*.prof
+
+# Test / coverage artifacts
+*.out
+coverage.html
+
+# Local server / dev data & secrets
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.agsync-bak
+.env
+.env.local
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~

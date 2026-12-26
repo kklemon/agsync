@@ -1,0 +1,11 @@
+.git
+.gitignore
+bin/
+dist/
+data/
+docs/
+*.md
+*.db
+*.db-wal
+*.db-shm
+.DS_Store

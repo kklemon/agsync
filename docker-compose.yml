@@ -1,0 +1,19 @@
+services:
+  agsync-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: agsync-server:latest
+    container_name: agsync-server
+    restart: unless-stopped
+    ports:
+      - "${AGSYNC_PORT:-8080}:8080"
+    environment:
+      AGSYNC_ADDR: ":8080"
+      AGSYNC_DATA_DIR: "/data"
+      AGSYNC_MAX_UPLOAD_MB: "${AGSYNC_MAX_UPLOAD_MB:-100}"
+    volumes:
+      - agsync_data:/data
+
+volumes:
+  agsync_data:
