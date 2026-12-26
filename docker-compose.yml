@@ -1,9 +1,9 @@
 services:
   agsync-server:
+    image: ghcr.io/kklemon/agsync-server:${AGSYNC_IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile
-    image: agsync-server:latest
     container_name: agsync-server
     restart: unless-stopped
     ports:

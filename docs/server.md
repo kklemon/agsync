@@ -4,9 +4,15 @@
 
 ## Running with Docker Compose
 
+Pull the pre-built multi-arch image (`linux/amd64`, `linux/arm64`) from GHCR (or build locally with `--build`):
+
 ```bash
 docker compose up -d
+# Or track the latest master build:
+# AGSYNC_IMAGE_TAG=edge docker compose up -d
 ```
+
+Pre-built images are published to `ghcr.io/kklemon/agsync-server` on every push to `master` (`:edge`, `:master`, `:sha-<commit>`) and on version tags `v*` (`:vX.Y.Z`, `:X.Y`, `:latest`). Cross-platform `agsync` and `agsync-server` archives are attached to GitHub Releases on every `v*` tag.
 
 The default `docker-compose.yml` listens on port `8080` and persists SQLite and blobs in the `agsync_data` Docker volume (`/data`).
 

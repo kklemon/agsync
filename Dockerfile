@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.26-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
 
 WORKDIR /src
 
@@ -10,14 +10,20 @@ RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 
+ARG TARGETOS=linux
+ARG TARGETARCH
 ARG VERSION=0.1.0
-RUN CGO_ENABLED=0 GOOS=linux go build \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -trimpath \
     -ldflags="-s -w -X main.version=${VERSION}" \
     -o /out/agsync-server \
     ./cmd/agsync-server
 
 FROM alpine:3.21
+
+LABEL org.opencontainers.image.source="https://github.com/kklemon/agsync" \
+      org.opencontainers.image.description="Self-hosted server for syncing coding agent sessions via private Git pointers" \
+      org.opencontainers.image.licenses="MIT"
 
 RUN apk add --no-cache ca-certificates wget \
     && addgroup -S agsync \

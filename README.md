@@ -26,6 +26,8 @@ docker compose exec agsync-server agsync-server key create alice --label laptop
 
 ### 2. Install & configure the client
 
+Download a pre-built binary from [GitHub Releases](https://github.com/kklemon/agsync/releases) or install from source:
+
 ```bash
 make install   # installs agsync and agsync-server into $(go env GOPATH)/bin
 
