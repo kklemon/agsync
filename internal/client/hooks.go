@@ -165,7 +165,6 @@ func (e *Engine) RunPreCommit() error {
 	}
 
 	queued, err := e.SnapshotSessions(relevant, SnapshotOptions{
-		Visibility:   "private",
 		WritePointer: e.Config.PointerMode == PointerModeFile,
 	})
 	if err != nil {

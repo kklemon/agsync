@@ -6,12 +6,12 @@
 Developer Machine A                          Self-Hosted Server
 ┌──────────────────────────────┐             ┌─────────────────────────────┐
 │ Claude / Codex / Antigravity │             │ agsync-server (Go binary)   │
-│            │                 │             │  - SQLite (users, API keys, │
-│            ▼                 │   HTTPS +   │    sessions, revisions, ACL)│
-│ pre-commit / prepare-commit  │── Bearer ──▶│  - Content-addressed blobs  │
-│ post-commit -> pre-push      │   API Key   │    ($DATA_DIR/blobs/ab/...) │
-│   - Secret redaction         │             └──────────────┬──────────────┘
-│   - Optional AES-256-GCM     │                            │
+│            │                 │             │  - SQLite (sessions &       │
+│            ▼                 │   HTTPS +   │    revisions metadata)      │
+│ pre-commit / prepare-commit  │── Bearer ──▶│  - Fixed AGSYNC_API_KEY     │
+│ post-commit -> pre-push      │   API Key   │  - Content-addressed blobs  │
+│   - Secret redaction         │             │    ($DATA_DIR/blobs/ab/...) │
+│   - Optional AES-256-GCM     │             └──────────────┬──────────────┘
 └──────────────┬───────────────┘                            │ agsync pull
                │ git push (opaque refs only)                ▼
                ▼                             Developer Machine B
@@ -37,7 +37,8 @@ Developer Machine A                          Self-Hosted Server
 
 ### 2. Server (`cmd/agsync-server`, `internal/server`)
 - Single static Go binary using pure-Go SQLite (`modernc.org/sqlite`) in WAL mode.
-- Stores metadata, hashed API keys, revision history, and per-session access grants in `$DATA_DIR/agsync.db`.
+- Authenticates all `/v1/*` endpoints against a fixed `AGSYNC_API_KEY` (constant-time SHA-256 comparison).
+- Stores session and revision metadata in `$DATA_DIR/agsync.db`.
 - Stores uploaded bundle blobs content-addressed by SHA-256 in `$DATA_DIR/blobs/<aa>/<sha256>`, deduplicating identical uploads automatically.
 
 ## Sync Protocol
@@ -56,10 +57,8 @@ Developer Machine A                          Self-Hosted Server
 ## Privacy & Security Model
 
 1. **Opaque Git Pointers**: Repositories only ever receive opaque IDs (`ags_<16-hex>@rev_<16-hex>`). No prompts, titles, agent names, file paths, or user identities are written to Git.
-2. **Private-by-Default ACLs**:
-   - Every new session defaults to `visibility = "private"` and is readable only by its owner.
-   - Unauthorized callers calling `POST /v1/sessions/resolve` receive an empty list for inaccessible refs; direct blob downloads return `404 Not Found` (preventing existence leaks).
-   - Owners can explicitly share or revoke access per user via `agsync share <ref> --user <username>` and `agsync unshare`.
+2. **Decoupled Server Authentication**:
+   - Anyone with Git repo access sees only opaque pointers; resolving or downloading sessions requires authenticating to your `agsync-server` with `AGSYNC_API_KEY` (validated in constant time via SHA-256).
 3. **Local Secret Redaction (On by Default)**:
    - Text files (`.jsonl`, `.json`, `.md`, `.pbtxt`, etc.) are scanned locally before bundling for Anthropic, OpenAI, AWS, GitHub, Google, Slack, Stripe, agsync API keys, PEM private keys, and Bearer tokens, replacing matches with `[REDACTED:<TYPE>]`.
    - Binary files (such as Antigravity SQLite `.db` snapshots) are preserved untouched so database integrity is maintained.
@@ -67,4 +66,3 @@ Developer Machine A                          Self-Hosted Server
    - Configure `--encryption-key` during `agsync login` or via `AGSYNC_ENCRYPTION_KEY`.
    - Bundles are wrapped in an authenticated `AGSE1` envelope (`AES-256-GCM` with per-bundle random 16-byte HKDF-SHA256 salt and 12-byte nonce) before leaving the client.
    - The server stores only ciphertext and cannot inspect session contents.
-5. **Hashed API Keys**: Raw API keys (`ags_live_...`) are displayed once on creation; the server stores only SHA-256 digests and supports instant revocation.

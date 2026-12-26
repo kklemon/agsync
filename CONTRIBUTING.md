@@ -19,13 +19,13 @@ make build
 ## Project Layout
 
 - `cmd/agsync` — Client CLI entrypoint
-- `cmd/agsync-server` — Self-hosted server & user/key admin CLI
+- `cmd/agsync-server` — Self-hosted server binary
 - `internal/adapter` — Pluggable coding agent adapters (`claude`, `codex`, `antigravity`)
 - `internal/api` — Shared JSON wire types
 - `internal/bundle` — Deterministic `tar.gz` packing, secret redaction, AES-256-GCM encryption
 - `internal/client` — Config, HTTP client, local spool/outbox, pointer parsing, Git hooks
 - `internal/gitutil` — Git repository and trailer utilities
-- `internal/server` — SQLite store, API key auth, ACL enforcement, blob storage, HTTP handlers
+- `internal/server` — SQLite store, fixed API key auth, blob storage, HTTP handlers
 
 ## Adding a New Coding Agent Adapter
 

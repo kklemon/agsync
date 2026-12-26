@@ -42,19 +42,13 @@ func TestEndToEndMultiDeviceSyncAndPrivacy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewBlobStore: %v", err)
 	}
-	ts := httptest.NewServer(server.New(store, blobs, server.Config{}))
+	const apiKey = "super-secret-fixed-key"
+	srv, err := server.New(store, blobs, server.Config{APIKey: apiKey})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	ts := httptest.NewServer(srv)
 	defer ts.Close()
-
-	_, _ = store.CreateUser("alice")
-	_, _ = store.CreateUser("bob")
-	_, aliceKey, err := store.CreateAPIKey("alice", "laptop-a")
-	if err != nil {
-		t.Fatalf("CreateAPIKey alice: %v", err)
-	}
-	_, bobKey, err := store.CreateAPIKey("bob", "laptop-b")
-	if err != nil {
-		t.Fatalf("CreateAPIKey bob: %v", err)
-	}
 
 	// 2. Create bare git remote + Device A checkout
 	bareRepo := filepath.Join(t.TempDir(), "remote.git")
@@ -92,7 +86,7 @@ func TestEndToEndMultiDeviceSyncAndPrivacy(t *testing.T) {
 		RepoRoot: canonicalRepoA,
 		Config: &EffectiveConfig{
 			ServerURL:     ts.URL,
-			APIKey:        aliceKey,
+			APIKey:        apiKey,
 			EncryptionKey: "my-e2ee-secret",
 			RedactSecrets: true,
 			PointerMode:   PointerModeTrailer,
@@ -133,14 +127,14 @@ func TestEndToEndMultiDeviceSyncAndPrivacy(t *testing.T) {
 	runGitCmd(t, filepath.Dir(repoB), "clone", bareRepo, repoB)
 	canonicalRepoB, _ := filepath.EvalSymlinks(repoB)
 
-	// 6. Unauthorized user Bob pulls -> sees 1 pointer in Git, but 0 accessible sessions!
+	// 6. Unauthorized caller with wrong API key is rejected!
 	spoolB, _ := OpenSpool(repoB)
 	claudeB := filepath.Join(t.TempDir(), "claude-b")
-	engBob := &Engine{
+	engWrongKey := &Engine{
 		RepoRoot: canonicalRepoB,
 		Config: &EffectiveConfig{
 			ServerURL: ts.URL,
-			APIKey:    bobKey,
+			APIKey:    "wrong-api-key",
 			Dirs:      adapter.DirOverrides{ClaudeDir: claudeB},
 		},
 		Registry: adapter.DefaultRegistry(adapter.DirOverrides{ClaudeDir: claudeB}),
@@ -148,20 +142,16 @@ func TestEndToEndMultiDeviceSyncAndPrivacy(t *testing.T) {
 		Out:      &bytes.Buffer{},
 		Err:      &bytes.Buffer{},
 	}
-	bobPull, err := engBob.Pull(PullOptions{Restore: true})
-	if err != nil {
-		t.Fatalf("Bob Pull: %v", err)
-	}
-	if bobPull.PointersFound != 1 || bobPull.Accessible != 0 {
-		t.Fatalf("expected 1 pointer & 0 accessible for Bob, got %+v", bobPull)
+	if _, err := engWrongKey.Pull(PullOptions{Restore: true}); err == nil {
+		t.Fatalf("expected Pull with wrong API key to fail")
 	}
 
-	// 7. Alice pulls on Device B with her API key + E2EE passphrase -> session restored with remapped path & redacted secret!
-	engAliceB := &Engine{
+	// 7. Device B pulls with valid API key + E2EE passphrase -> session restored with remapped path & redacted secret!
+	engDeviceB := &Engine{
 		RepoRoot: canonicalRepoB,
 		Config: &EffectiveConfig{
 			ServerURL:     ts.URL,
-			APIKey:        aliceKey,
+			APIKey:        apiKey,
 			EncryptionKey: "my-e2ee-secret",
 			Dirs:          adapter.DirOverrides{ClaudeDir: claudeB},
 		},
@@ -170,14 +160,14 @@ func TestEndToEndMultiDeviceSyncAndPrivacy(t *testing.T) {
 		Out:      &bytes.Buffer{},
 		Err:      &bytes.Buffer{},
 	}
-	alicePull, err := engAliceB.Pull(PullOptions{Restore: true})
+	deviceBPull, err := engDeviceB.Pull(PullOptions{Restore: true})
 	if err != nil {
-		t.Fatalf("Alice Device B Pull: %v", err)
+		t.Fatalf("Device B Pull: %v", err)
 	}
-	if alicePull.Accessible != 1 || len(alicePull.Restored) != 1 {
-		t.Fatalf("expected 1 restored session on Device B, got %+v", alicePull)
+	if deviceBPull.PointersFound != 1 || deviceBPull.Accessible != 1 || len(deviceBPull.Restored) != 1 {
+		t.Fatalf("expected 1 restored session on Device B, got %+v", deviceBPull)
 	}
-	restoredData, err := os.ReadFile(alicePull.Restored[0].RestoredPath)
+	restoredData, err := os.ReadFile(deviceBPull.Restored[0].RestoredPath)
 	if err != nil {
 		t.Fatalf("read restored file: %v", err)
 	}

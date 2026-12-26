@@ -47,12 +47,6 @@ func run(args []string) error {
 		return cmdList(args[1:])
 	case "view":
 		return cmdView(args[1:])
-	case "share":
-		return cmdShare(args[1:])
-	case "unshare":
-		return cmdUnshare(args[1:])
-	case "grants":
-		return cmdGrants(args[1:])
 	case "hook":
 		return cmdHookInternal(args[1:])
 	case "version", "-v", "--version":
@@ -83,9 +77,6 @@ Usage:
   agsync list [--remote] [--all-repos]
                                       List session pointers in this repo or remote sessions on server
   agsync view <ref> [--rev REV]       Display a synced session's canonical transcript
-  agsync share <ref> --user USER      Grant another server user access to a private session
-  agsync unshare <ref> --user USER    Revoke a user's access to a session
-  agsync grants <ref>                 Show visibility and access grants for a session
   agsync version                      Print version
 
 Environment overrides:
@@ -134,11 +125,11 @@ func cmdLogin(args []string) error {
 		return err
 	}
 	cfgPath, _ := client.GlobalConfigPath()
-	fmt.Printf("Logged in as %s (key=%s", who.Username, who.KeyID)
-	if who.KeyLabel != "" {
-		fmt.Printf(", label=%s", who.KeyLabel)
+	fmt.Printf("Authenticated with %s", cfg.ServerURL)
+	if who.Version != "" {
+		fmt.Printf(" (server %s)", who.Version)
 	}
-	fmt.Printf(")\nSaved configuration to %s\n", cfgPath)
+	fmt.Printf("\nSaved configuration to %s\n", cfgPath)
 	return nil
 }
 
@@ -155,14 +146,14 @@ func cmdWhoAmI() error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Server:   %s\nUser:     %s (%s)\nKey ID:   %s\n", eff.ServerURL, who.Username, who.UserID, who.KeyID)
-	if who.KeyLabel != "" {
-		fmt.Printf("Label:    %s\n", who.KeyLabel)
+	fmt.Printf("Server:   %s\nStatus:   authenticated\n", eff.ServerURL)
+	if who.Version != "" {
+		fmt.Printf("Version:  %s\n", who.Version)
 	}
 	if eff.EncryptionKey != "" {
 		fmt.Println("E2EE:     enabled (client-side AES-256-GCM)")
 	} else {
-		fmt.Println("E2EE:     disabled (private server ACLs + local secret redaction active)")
+		fmt.Println("E2EE:     disabled (API key auth + local secret redaction active)")
 	}
 	return nil
 }
@@ -290,7 +281,6 @@ func cmdPush(args []string) error {
 	sessionID := fs.String("session", "", "snapshot and push a specific native session ID")
 	agentFilter := fs.String("agent", "", "limit discovery to a specific agent (claude, codex, antigravity)")
 	attach := fs.Bool("attach", false, "write opaque pointer files (.agsync/refs/<ref>.json) for pushed sessions")
-	visibility := fs.String("visibility", "private", "session visibility: private (default) or shared")
 	if err := cliutil.ParseInterspersed(fs, args); err != nil {
 		return err
 	}
@@ -328,7 +318,6 @@ func cmdPush(args []string) error {
 			eng.Config.PointerMode = client.PointerModeFile
 		}
 		queued, err := eng.SnapshotSessions(toSnapshot, client.SnapshotOptions{
-			Visibility:   *visibility,
 			CommitSHA:    head,
 			WritePointer: *attach,
 		})
@@ -385,13 +374,13 @@ func cmdPull(args []string) error {
 		return nil
 	}
 	if summary.Accessible == 0 {
-		fmt.Printf("Found %d pointer(s) in repository, but none are accessible with your current API key.\n", summary.PointersFound)
+		fmt.Printf("Found %d pointer(s) in repository, but none were found on the configured server.\n", summary.PointersFound)
 		return nil
 	}
 
-	hidden := summary.PointersFound - summary.Accessible
-	if hidden > 0 {
-		fmt.Printf("Resolved %d of %d pointer(s) (%d private/inaccessible skipped).\n", summary.Accessible, summary.PointersFound, hidden)
+	missing := summary.PointersFound - summary.Accessible
+	if missing > 0 {
+		fmt.Printf("Resolved %d of %d pointer(s) (%d not found on server).\n", summary.Accessible, summary.PointersFound, missing)
 	}
 
 	for _, r := range summary.Restored {
@@ -448,14 +437,14 @@ func cmdList(args []string) error {
 			return nil
 		}
 		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "REF\tREVISION\tAGENT\tVISIBILITY\tOWNER\tUPDATED\tTITLE")
+		fmt.Fprintln(tw, "REF\tREVISION\tAGENT\tUPDATED\tTITLE")
 		for _, s := range sessions {
 			title := s.Title
 			if title == "" {
 				title = "(untitled)"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-				s.Ref, s.RevisionID, s.Agent, s.Visibility, s.OwnerUsername, s.UpdatedAt.Local().Format("2006-01-02 15:04"), title)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
+				s.Ref, s.RevisionID, s.Agent, s.UpdatedAt.Local().Format("2006-01-02 15:04"), title)
 		}
 		return tw.Flush()
 	}
@@ -506,84 +495,6 @@ func cmdView(args []string) error {
 		return err
 	}
 	client.FormatCanonical(os.Stdout, rs, unpacked, *limit)
-	return nil
-}
-
-func cmdShare(args []string) error {
-	fs := flag.NewFlagSet("share", flag.ContinueOnError)
-	user := fs.String("user", "", "username on the agsync server to grant access")
-	if err := cliutil.ParseInterspersed(fs, args); err != nil {
-		return err
-	}
-	if fs.NArg() != 1 || *user == "" {
-		return fmt.Errorf("usage: agsync share <ref> --user <username>")
-	}
-	eff, err := client.LoadEffectiveConfig("")
-	if err != nil {
-		return err
-	}
-	hc, err := client.NewHTTPClient(eff.ServerURL, eff.APIKey)
-	if err != nil {
-		return err
-	}
-	ref, _ := gitutil.ParseTrailerValue(fs.Arg(0))
-	res, err := hc.GrantAccess(ref, *user)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("Shared %s with %s (visibility=%s, grants=%v)\n", res.Ref, *user, res.Visibility, res.Grants)
-	return nil
-}
-
-func cmdUnshare(args []string) error {
-	fs := flag.NewFlagSet("unshare", flag.ContinueOnError)
-	user := fs.String("user", "", "username to revoke access from")
-	if err := cliutil.ParseInterspersed(fs, args); err != nil {
-		return err
-	}
-	if fs.NArg() != 1 || *user == "" {
-		return fmt.Errorf("usage: agsync unshare <ref> --user <username>")
-	}
-	eff, err := client.LoadEffectiveConfig("")
-	if err != nil {
-		return err
-	}
-	hc, err := client.NewHTTPClient(eff.ServerURL, eff.APIKey)
-	if err != nil {
-		return err
-	}
-	ref, _ := gitutil.ParseTrailerValue(fs.Arg(0))
-	res, err := hc.RevokeAccess(ref, *user)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("Revoked %s from %s (visibility=%s, grants=%v)\n", *user, res.Ref, res.Visibility, res.Grants)
-	return nil
-}
-
-func cmdGrants(args []string) error {
-	if len(args) != 1 {
-		return fmt.Errorf("usage: agsync grants <ref>")
-	}
-	eff, err := client.LoadEffectiveConfig("")
-	if err != nil {
-		return err
-	}
-	hc, err := client.NewHTTPClient(eff.ServerURL, eff.APIKey)
-	if err != nil {
-		return err
-	}
-	ref, _ := gitutil.ParseTrailerValue(args[0])
-	res, err := hc.ListGrants(ref)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("Session:    %s\nVisibility: %s\n", res.Ref, res.Visibility)
-	if len(res.Grants) == 0 {
-		fmt.Println("Grants:     (none — owner only)")
-	} else {
-		fmt.Printf("Grants:     %s\n", strings.Join(res.Grants, ", "))
-	}
 	return nil
 }
 

@@ -6,14 +6,14 @@
 Initial open-source MVP implemented and committed; ready for self-hosting via Docker Compose and publishing.
 
 ## Recently done
+- Simplified server authentication to a fixed `AGSYNC_API_KEY` environment variable (removed user/key management and sharing grants for a leaner MVP).
+- Added POSIX `install.sh` one-line installer for macOS/Linux GitHub Releases.
 - Added GitHub Actions CI/CD workflows publishing multi-arch `agsync-server` images to GHCR (`ghcr.io/kklemon/agsync-server`) and cross-platform client/server binaries to GitHub Releases.
-- Implemented Go client CLI (`agsync`) with Git hook automation (`pre-commit`, `prepare-commit-msg`, `post-commit`, `pre-push`), local outbox spool, and `trailer`/`file` pointer modes.
-- Implemented pluggable coding agent adapters for Claude Code CLI, Codex CLI, and Antigravity CLI (including live read-only SQLite `VACUUM INTO` snapshotting and workspace path remapping).
-- Implemented Go self-hosted server (`agsync-server`) backed by pure-Go SQLite (`modernc.org/sqlite`), hashed API key authentication, private-by-default session ACLs, and content-addressed blob storage.
-- Added local secret redaction, optional client-side AES-256-GCM E2EE (`AGSE1`), Dockerfile, `docker-compose.yml`, and open-source documentation (`README.md`, `docs/`, `CONTRIBUTING.md`).
+- Implemented Go client CLI (`agsync`), pluggable adapters (Claude Code, Codex, Antigravity), and Go + SQLite server (`agsync-server`).
 
 ## Next up
 - Add incremental delta/chunked uploads for very large multi-commit sessions.
+- Multi-user / per-session sharing ACLs if team sync is needed later.
 - Expand adapter coverage (e.g. OpenCode, Aider, Cursor) and optional interactive TUI picker for `agsync pull`/`view`.
 
 ## Context

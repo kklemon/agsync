@@ -1,7 +1,8 @@
 package server
 
 import (
-	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,36 +14,40 @@ import (
 	"github.com/agsync/agsync/internal/api"
 )
 
-type ctxKey int
-
-const authCtxKey ctxKey = 1
-
 // Config configures the HTTP server behavior.
 type Config struct {
+	APIKey         string
+	Version        string
 	MaxUploadBytes int64
 }
 
 // Server serves the agsync HTTP API.
 type Server struct {
-	store *Store
-	blobs *BlobStore
-	cfg   Config
-	mux   *http.ServeMux
+	store      *Store
+	blobs      *BlobStore
+	cfg        Config
+	apiKeyHash [32]byte
+	mux        *http.ServeMux
 }
 
-// New constructs an HTTP handler backed by store and blobs.
-func New(store *Store, blobs *BlobStore, cfg Config) *Server {
+// New constructs an HTTP handler backed by store and blobs using a fixed API key.
+func New(store *Store, blobs *BlobStore, cfg Config) (*Server, error) {
+	apiKey := strings.TrimSpace(cfg.APIKey)
+	if apiKey == "" {
+		return nil, errors.New("API key is required (set AGSYNC_API_KEY or pass --api-key)")
+	}
 	if cfg.MaxUploadBytes <= 0 {
 		cfg.MaxUploadBytes = 100 * 1024 * 1024 // 100 MiB default
 	}
 	s := &Server{
-		store: store,
-		blobs: blobs,
-		cfg:   cfg,
-		mux:   http.NewServeMux(),
+		store:      store,
+		blobs:      blobs,
+		cfg:        cfg,
+		apiKeyHash: sha256.Sum256([]byte(apiKey)),
+		mux:        http.NewServeMux(),
 	}
 	s.routes()
-	return s
+	return s, nil
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -57,9 +62,6 @@ func (s *Server) routes() {
 	s.mux.Handle("POST /v1/sessions/resolve", s.requireAuth(s.handleResolve))
 	s.mux.Handle("GET /v1/sessions", s.requireAuth(s.handleListSessions))
 	s.mux.Handle("GET /v1/sessions/{ref}/revisions/{rev}/blob", s.requireAuth(s.handleDownloadBlob))
-	s.mux.Handle("GET /v1/sessions/{ref}/grants", s.requireAuth(s.handleListGrants))
-	s.mux.Handle("POST /v1/sessions/{ref}/grants", s.requireAuth(s.handleAddGrant))
-	s.mux.Handle("DELETE /v1/sessions/{ref}/grants/{username}", s.requireAuth(s.handleRemoveGrant))
 }
 
 func (s *Server) requireAuth(next http.HandlerFunc) http.Handler {
@@ -73,19 +75,13 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.Handler {
 			writeError(w, http.StatusUnauthorized, "missing bearer API key")
 			return
 		}
-		ident, err := s.store.AuthenticateAPIKey(token)
-		if err != nil {
-			writeError(w, http.StatusUnauthorized, "invalid or revoked API key")
+		gotHash := sha256.Sum256([]byte(token))
+		if subtle.ConstantTimeCompare(gotHash[:], s.apiKeyHash[:]) != 1 {
+			writeError(w, http.StatusUnauthorized, "invalid API key")
 			return
 		}
-		ctx := context.WithValue(r.Context(), authCtxKey, ident)
-		next(w, r.WithContext(ctx))
+		next(w, r)
 	})
-}
-
-func callerFrom(r *http.Request) *AuthIdentity {
-	id, _ := r.Context().Value(authCtxKey).(*AuthIdentity)
-	return id
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -100,10 +96,7 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 
 func decodeJSON(r *http.Request, dst any) error {
 	dec := json.NewDecoder(io.LimitReader(r.Body, 2*1024*1024))
-	if err := dec.Decode(dst); err != nil {
-		return err
-	}
-	return nil
+	return dec.Decode(dst)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -111,17 +104,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
-	caller := callerFrom(r)
 	writeJSON(w, http.StatusOK, api.WhoAmIResponse{
-		UserID:   caller.UserID,
-		Username: caller.Username,
-		KeyID:    caller.KeyID,
-		KeyLabel: caller.KeyLabel,
+		Authenticated: true,
+		Version:       s.cfg.Version,
 	})
 }
 
 func (s *Server) handleRegisterRevision(w http.ResponseWriter, r *http.Request) {
-	caller := callerFrom(r)
 	ref := r.PathValue("ref")
 	rev := r.PathValue("rev")
 
@@ -136,15 +125,12 @@ func (s *Server) handleRegisterRevision(w http.ResponseWriter, r *http.Request) 
 	}
 
 	hasBlob := s.blobs.Has(req.ContentSHA256)
-	if err := s.store.RegisterRevision(caller, ref, rev, req, hasBlob); err != nil {
-		switch {
-		case errors.Is(err, ErrInvalidInput):
+	if err := s.store.RegisterRevision(ref, rev, req, hasBlob); err != nil {
+		if errors.Is(err, ErrInvalidInput) {
 			writeError(w, http.StatusBadRequest, err.Error())
-		case errors.Is(err, ErrForbidden):
-			writeError(w, http.StatusForbidden, "not allowed to push to this session ref")
-		default:
-			writeError(w, http.StatusInternalServerError, "failed to register revision")
+			return
 		}
+		writeError(w, http.StatusInternalServerError, "failed to register revision")
 		return
 	}
 
@@ -156,11 +142,10 @@ func (s *Server) handleRegisterRevision(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleUploadBlob(w http.ResponseWriter, r *http.Request) {
-	caller := callerFrom(r)
 	ref := r.PathValue("ref")
 	rev := r.PathValue("rev")
 
-	meta, err := s.store.GetRevisionForUpload(caller, ref, rev)
+	meta, err := s.store.GetRevisionForUpload(ref, rev)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			writeError(w, http.StatusNotFound, "session revision not found")
@@ -200,7 +185,6 @@ func (s *Server) handleUploadBlob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
-	caller := callerFrom(r)
 	var req api.ResolveRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON payload")
@@ -210,7 +194,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "too many refs in a single resolve request (max 500)")
 		return
 	}
-	sessions, err := s.store.ResolveSessions(caller, req.Refs)
+	sessions, err := s.store.ResolveSessions(req.Refs)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to resolve sessions")
 		return
@@ -219,11 +203,10 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
-	caller := callerFrom(r)
 	repo := strings.TrimSpace(r.URL.Query().Get("repo"))
 	agent := strings.TrimSpace(r.URL.Query().Get("agent"))
 
-	sessions, err := s.store.ListAccessibleSessions(caller, repo, agent)
+	sessions, err := s.store.ListSessions(repo, agent)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list sessions")
 		return
@@ -232,11 +215,10 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDownloadBlob(w http.ResponseWriter, r *http.Request) {
-	caller := callerFrom(r)
 	ref := r.PathValue("ref")
 	rev := r.PathValue("rev")
 
-	meta, err := s.store.GetRevisionForDownload(caller, ref, rev)
+	meta, err := s.store.GetRevisionForDownload(ref, rev)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			writeError(w, http.StatusNotFound, "session revision not found")
@@ -263,55 +245,4 @@ func (s *Server) handleDownloadBlob(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", strconv.FormatInt(meta.SizeBytes, 10))
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, f)
-}
-
-func (s *Server) handleListGrants(w http.ResponseWriter, r *http.Request) {
-	caller := callerFrom(r)
-	ref := r.PathValue("ref")
-	res, err := s.store.ListGrants(caller, ref)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			writeError(w, http.StatusNotFound, "session not found")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "failed to list grants")
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) handleAddGrant(w http.ResponseWriter, r *http.Request) {
-	caller := callerFrom(r)
-	ref := r.PathValue("ref")
-	var req api.GrantRequest
-	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Username) == "" {
-		writeError(w, http.StatusBadRequest, "username is required")
-		return
-	}
-	res, err := s.store.GrantAccess(caller, ref, strings.TrimSpace(req.Username))
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			writeError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "failed to grant access")
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) handleRemoveGrant(w http.ResponseWriter, r *http.Request) {
-	caller := callerFrom(r)
-	ref := r.PathValue("ref")
-	username := r.PathValue("username")
-	res, err := s.store.RevokeAccess(caller, ref, username)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			writeError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "failed to revoke access")
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
 }

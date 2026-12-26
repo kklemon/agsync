@@ -14,7 +14,9 @@ import (
 	"github.com/agsync/agsync/internal/api"
 )
 
-func setupTestServer(t *testing.T) (*Store, *httptest.Server) {
+const testAPIKey = "test-fixed-api-key-123456"
+
+func setupTestServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	dir := t.TempDir()
 	store, err := OpenStore(filepath.Join(dir, "agsync.db"))
@@ -26,10 +28,17 @@ func setupTestServer(t *testing.T) (*Store, *httptest.Server) {
 	if err != nil {
 		t.Fatalf("NewBlobStore: %v", err)
 	}
-	srv := New(store, blobs, Config{MaxUploadBytes: 1024 * 1024})
+	srv, err := New(store, blobs, Config{
+		APIKey:         testAPIKey,
+		Version:        "0.1.0-test",
+		MaxUploadBytes: 1024 * 1024,
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
-	return store, ts
+	return ts
 }
 
 func doReq(t *testing.T, method, url, token string, body io.Reader) *http.Response {
@@ -48,44 +57,47 @@ func doReq(t *testing.T, method, url, token string, body io.Reader) *http.Respon
 	return resp
 }
 
-func TestAuthAndPrivateSessionIsolation(t *testing.T) {
-	store, ts := setupTestServer(t)
+func TestServerRequiresAPIKeyConfig(t *testing.T) {
+	dir := t.TempDir()
+	store, _ := OpenStore(filepath.Join(dir, "agsync.db"))
+	defer store.Close()
+	blobs, _ := NewBlobStore(filepath.Join(dir, "blobs"))
 
-	if _, err := store.CreateUser("alice"); err != nil {
-		t.Fatalf("CreateUser alice: %v", err)
+	if _, err := New(store, blobs, Config{}); err == nil {
+		t.Fatalf("expected error when APIKey is empty")
 	}
-	if _, err := store.CreateUser("bob"); err != nil {
-		t.Fatalf("CreateUser bob: %v", err)
-	}
-	aliceKeyInfo, aliceKey, err := store.CreateAPIKey("alice", "laptop")
-	if err != nil {
-		t.Fatalf("CreateAPIKey alice: %v", err)
-	}
-	_, bobKey, err := store.CreateAPIKey("bob", "desktop")
-	if err != nil {
-		t.Fatalf("CreateAPIKey bob: %v", err)
-	}
+}
 
-	// Unauthenticated request rejected
+func TestAuthPushResolveAndDownload(t *testing.T) {
+	ts := setupTestServer(t)
+
+	// Missing API key -> 401
 	resp := doReq(t, "GET", ts.URL+"/v1/whoami", "", nil)
 	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d", resp.StatusCode)
+		t.Fatalf("expected 401 without key, got %d", resp.StatusCode)
 	}
 	resp.Body.Close()
 
-	// Alice authenticates
-	resp = doReq(t, "GET", ts.URL+"/v1/whoami", aliceKey, nil)
+	// Wrong API key -> 401
+	resp = doReq(t, "GET", ts.URL+"/v1/whoami", "wrong-key", nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 with wrong key, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// Valid API key -> 200 whoami
+	resp = doReq(t, "GET", ts.URL+"/v1/whoami", testAPIKey, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 whoami, got %d", resp.StatusCode)
 	}
 	var who api.WhoAmIResponse
 	_ = json.NewDecoder(resp.Body).Decode(&who)
 	resp.Body.Close()
-	if who.Username != "alice" || who.KeyID != aliceKeyInfo.ID {
+	if !who.Authenticated || who.Version != "0.1.0-test" {
 		t.Fatalf("unexpected whoami: %+v", who)
 	}
 
-	// Alice pushes a session revision
+	// Push a session revision
 	payload := []byte("fake-gzip-session-archive-bytes")
 	sum := sha256.Sum256(payload)
 	digest := hex.EncodeToString(sum[:])
@@ -101,7 +113,7 @@ func TestAuthAndPrivateSessionIsolation(t *testing.T) {
 		Encrypted:       false,
 	}
 	reqBytes, _ := json.Marshal(pushReq)
-	resp = doReq(t, "POST", ts.URL+"/v1/sessions/ags_001/revisions/rev_001", aliceKey, bytes.NewReader(reqBytes))
+	resp = doReq(t, "POST", ts.URL+"/v1/sessions/ags_001/revisions/rev_001", testAPIKey, bytes.NewReader(reqBytes))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("register revision failed: %d", resp.StatusCode)
 	}
@@ -113,14 +125,14 @@ func TestAuthAndPrivateSessionIsolation(t *testing.T) {
 	}
 
 	// Upload blob
-	resp = doReq(t, "PUT", ts.URL+"/v1/sessions/ags_001/revisions/rev_001/blob", aliceKey, bytes.NewReader(payload))
+	resp = doReq(t, "PUT", ts.URL+"/v1/sessions/ags_001/revisions/rev_001/blob", testAPIKey, bytes.NewReader(payload))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("blob upload failed: %d", resp.StatusCode)
 	}
 	resp.Body.Close()
 
-	// Pushing identical blob under new revision deduplicates upload
-	resp = doReq(t, "POST", ts.URL+"/v1/sessions/ags_001/revisions/rev_002", aliceKey, bytes.NewReader(reqBytes))
+	// Identical blob under new revision deduplicates upload
+	resp = doReq(t, "POST", ts.URL+"/v1/sessions/ags_001/revisions/rev_002", testAPIKey, bytes.NewReader(reqBytes))
 	var pushResp2 api.PushRevisionResponse
 	_ = json.NewDecoder(resp.Body).Decode(&pushResp2)
 	resp.Body.Close()
@@ -128,42 +140,27 @@ func TestAuthAndPrivateSessionIsolation(t *testing.T) {
 		t.Fatalf("expected upload_required=false for deduplicated blob")
 	}
 
-	// Bob tries to resolve Alice's private session -> gets empty list (no existence leak!)
+	// Resolve with wrong key rejected -> 401
 	resolveBytes, _ := json.Marshal(api.ResolveRequest{Refs: []api.ResolveRefQuery{{Ref: "ags_001"}}})
-	resp = doReq(t, "POST", ts.URL+"/v1/sessions/resolve", bobKey, bytes.NewReader(resolveBytes))
-	var bobResolve api.ResolveResponse
-	_ = json.NewDecoder(resp.Body).Decode(&bobResolve)
-	resp.Body.Close()
-	if len(bobResolve.Sessions) != 0 {
-		t.Fatalf("bob should not see alice's private session, got %+v", bobResolve.Sessions)
-	}
-
-	// Bob tries to download blob directly -> 404
-	resp = doReq(t, "GET", ts.URL+"/v1/sessions/ags_001/revisions/rev_001/blob", bobKey, nil)
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("expected 404 for unauthorized blob download, got %d", resp.StatusCode)
+	resp = doReq(t, "POST", ts.URL+"/v1/sessions/resolve", "wrong-key", bytes.NewReader(resolveBytes))
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthorized resolve, got %d", resp.StatusCode)
 	}
 	resp.Body.Close()
 
-	// Alice grants Bob access
-	grantBytes, _ := json.Marshal(api.GrantRequest{Username: "bob"})
-	resp = doReq(t, "POST", ts.URL+"/v1/sessions/ags_001/grants", aliceKey, bytes.NewReader(grantBytes))
+	// Resolve with valid key succeeds
+	resp = doReq(t, "POST", ts.URL+"/v1/sessions/resolve", testAPIKey, bytes.NewReader(resolveBytes))
+	var resolved api.ResolveResponse
+	_ = json.NewDecoder(resp.Body).Decode(&resolved)
+	resp.Body.Close()
+	if len(resolved.Sessions) != 1 || resolved.Sessions[0].Ref != "ags_001" {
+		t.Fatalf("expected resolved session ags_001, got %+v", resolved.Sessions)
+	}
+
+	// Download blob succeeds and matches bytes
+	resp = doReq(t, "GET", ts.URL+"/v1/sessions/ags_001/revisions/rev_001/blob", testAPIKey, nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("grant failed: %d", resp.StatusCode)
-	}
-	resp.Body.Close()
-
-	// Now Bob can resolve & download
-	resp = doReq(t, "POST", ts.URL+"/v1/sessions/resolve", bobKey, bytes.NewReader(resolveBytes))
-	_ = json.NewDecoder(resp.Body).Decode(&bobResolve)
-	resp.Body.Close()
-	if len(bobResolve.Sessions) != 1 || bobResolve.Sessions[0].Ref != "ags_001" {
-		t.Fatalf("bob should resolve shared session, got %+v", bobResolve.Sessions)
-	}
-
-	resp = doReq(t, "GET", ts.URL+"/v1/sessions/ags_001/revisions/rev_001/blob", bobKey, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("bob download failed: %d", resp.StatusCode)
+		t.Fatalf("download failed: %d", resp.StatusCode)
 	}
 	gotBlob, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
@@ -171,26 +168,10 @@ func TestAuthAndPrivateSessionIsolation(t *testing.T) {
 		t.Fatalf("downloaded blob mismatch")
 	}
 
-	// Alice revokes Bob's grant -> Bob loses access again
-	resp = doReq(t, "DELETE", ts.URL+"/v1/sessions/ags_001/grants/bob", aliceKey, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("revoke grant failed: %d", resp.StatusCode)
-	}
-	resp.Body.Close()
-
-	resp = doReq(t, "GET", ts.URL+"/v1/sessions/ags_001/revisions/rev_001/blob", bobKey, nil)
+	// Missing ref returns 404
+	resp = doReq(t, "GET", ts.URL+"/v1/sessions/ags_missing/revisions/latest/blob", testAPIKey, nil)
 	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("expected 404 after grant revocation, got %d", resp.StatusCode)
-	}
-	resp.Body.Close()
-
-	// Revoking Alice's API key locks out future calls
-	if err := store.RevokeAPIKey(aliceKeyInfo.ID); err != nil {
-		t.Fatalf("RevokeAPIKey: %v", err)
-	}
-	resp = doReq(t, "GET", ts.URL+"/v1/whoami", aliceKey, nil)
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for revoked key, got %d", resp.StatusCode)
+		t.Fatalf("expected 404 for missing session, got %d", resp.StatusCode)
 	}
 	resp.Body.Close()
 }

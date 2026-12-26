@@ -102,7 +102,6 @@ func (e *Engine) SelectRelevantSessions(all []adapter.Session, state *LocalState
 
 // SnapshotOptions controls how sessions are exported and queued.
 type SnapshotOptions struct {
-	Visibility   string
 	CommitSHA    string
 	WritePointer bool // true in file mode or when explicitly attaching pointers
 }
@@ -159,11 +158,6 @@ func (e *Engine) SnapshotSessions(sessions []adapter.Session, opts SnapshotOptio
 			return nil, err
 		}
 
-		vis := opts.Visibility
-		if vis == "" {
-			vis = "private"
-		}
-
 		item := OutboxItem{
 			Ref:        ref,
 			RevisionID: revID,
@@ -178,7 +172,6 @@ func (e *Engine) SnapshotSessions(sessions []adapter.Session, opts SnapshotOptio
 				ContentSHA256:   digest,
 				SizeBytes:       int64(len(blob)),
 				Encrypted:       e.Config.EncryptionKey != "",
-				Visibility:      vis,
 			},
 		}
 		if err := e.Spool.Enqueue(item, blob); err != nil {
@@ -449,7 +442,6 @@ func FormatCanonical(w io.Writer, rs *api.ResolvedSession, b *bundle.UnpackedBun
 	if b.Manifest.Title != "" {
 		fmt.Fprintf(w, "Title:     %s\n", b.Manifest.Title)
 	}
-	fmt.Fprintf(w, "Owner:     %s (%s)\n", rs.OwnerUsername, rs.Visibility)
 	if rs.CommitSHA != "" {
 		fmt.Fprintf(w, "Commit:    %s\n", rs.CommitSHA)
 	}

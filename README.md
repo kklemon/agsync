@@ -8,20 +8,20 @@ Sync coding agent sessions across devices through lightweight, privacy-preservin
 
 Git LFS grants blob read access to anyone who can clone the repository. `agsync` separates **Git pointers** from **session data**:
 
-- **Private by default** — every synced session belongs to its creator and is only accessible with their API key (unless explicitly shared via `agsync share`).
+- **Private by default** — session contents live on your own API-key-protected server, not in the Git repository.
 - **Opaque Git pointers** — commits only record an opaque ID (`Agsync-Session: ags_...@rev_...` or `.agsync/refs/<id>.json`), never prompts, titles, or usernames.
 - **Offline-friendly hooks** — commits stay instant; sessions snapshot locally on commit and upload automatically on `git push`.
 - **Safe by default** — automatic local secret redaction, optional client-side AES-256-GCM end-to-end encryption, and cross-machine workspace path remapping.
 
 ## Quickstart
 
-### 1. Start the server & create an API key
+### 1. Start the server
+
+Set a secret `AGSYNC_API_KEY` and start the server with Docker Compose:
 
 ```bash
+export AGSYNC_API_KEY="$(openssl rand -hex 32)"
 docker compose up -d
-
-docker compose exec agsync-server agsync-server user create alice
-docker compose exec agsync-server agsync-server key create alice --label laptop
 ```
 
 ### 2. Install & configure the client
@@ -37,7 +37,7 @@ On Windows, download the `.zip` archive from [GitHub Releases](https://github.co
 Then authenticate with your server:
 
 ```bash
-agsync login --server http://localhost:8080 --key ags_live_...
+agsync login --server http://localhost:8080 --key "$AGSYNC_API_KEY"
 # Optional: add --encryption-key "<passphrase>" for zero-knowledge client-side E2EE
 ```
 
@@ -71,7 +71,6 @@ agsync pull
 | `agsync pull` | Resolve repo pointers and restore accessible sessions into local agents |
 | `agsync list [--remote]` | Show pointers in this repo or sessions stored on the server |
 | `agsync view <ref>` | Read a synced session's normalized transcript in the terminal |
-| `agsync share <ref> --user <u>` | Explicitly share a private session with another user on your server |
 
 ## Documentation
 
